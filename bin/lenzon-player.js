@@ -5,7 +5,7 @@
 // on this machine only, and opens the browser on it. `lenzon-player new
 // <file>` writes a short script to start from. `lenzon-player check <file>`
 // reports what is wrong with one, in the terminal, where an agent can read
-// it. `lenzon-player skill` installs the agent skill into a project.
+// it. `lenzon-player skill` installs the agent skills into a project.
 //
 // This file never imports the player. The player cannot load in plain Node
 // (an extensionless prismjs import), and it does not need to: the page in
@@ -13,11 +13,12 @@
 // plain ESM with node: built-ins and no build step.
 
 import { createServer } from 'node:http';
-import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Narrator, PROVIDERS, findKey } from './voice.js';
 
 const PKG_DIR = fileURLToPath(new URL('../', import.meta.url));
 const PLAY_DIR = fileURLToPath(new URL('../dist/play/', import.meta.url));
@@ -36,19 +37,36 @@ new writes a short script to start from. check lists what is wrong with
 a script, and exits 1 if it will not play. play plays a script in your
 browser. Edit the file and reload the page to see the change.
 
-skill copies an agent skill for writing scripts into this project's
-.claude/skills/, with the two guides beside it. Run it again after an
-upgrade to refresh them.
+skill copies two agent skills into this project's .claude/skills/.
+lenzon-explainer writes a script for any idea, with the two guides
+beside it. explain turns a markdown doc into an explainer and plays it:
+say "explain <file>.md". Run skill again after an upgrade to refresh them.
 
 WRITING-SCRIPTS.md and TEMPLATES.md, beside this package's README, say
 how to write a script.
 
 Options for play:
-  --silent      no voice; scenes advance on a timer
-  --no-open     print the address, and do not open a browser
-  --port <n>    serve on this port; default is any free port
-  -h, --help    this text
-  -v, --version the version
+  --voice <service>  google or elevenlabs; see "Voices" below
+  --voice-id <id>    which of that service's voices to use
+  --silent           no voice; scenes advance on a timer
+  --no-open          print the address, and do not open a browser
+  --no-link          leave out the page's link to lenzon.ai
+  --port <n>         serve on this port; default is any free port
+  -h, --help         this text
+  -v, --version      the version
+
+Voices:
+  Without --voice, scenes use the browser's built-in voice.
+  With --voice, each scene is rendered to an MP3 before it plays, and kept
+  in .lenzon-audio/ beside the script. Only edited scenes render again.
+  Your script file is not changed. --voice-id picks a voice, or else the
+  script's defaults.voice.voiceId is used if it suits the service.
+
+  The key comes from the environment, or from a .env file beside the
+  script or in this folder. It is never passed as an option.
+    google       GOOGLE_TTS_API_KEY, or GOOGLE_API_KEY. The key needs the
+                 Cloud Text-to-Speech API turned on in its project.
+    elevenlabs   ELEVENLABS_API_KEY
 `;
 
 const TYPES = {
@@ -79,14 +97,24 @@ function fail(message) {
 
 /** @param {string[]} argv */
 function parseArgs(argv) {
-  /** @type {{ command?: string, file?: string, silent: boolean, open: boolean, port: number }} */
-  const opts = { silent: false, open: true, port: 0 };
+  /** @type {{ command?: string, file?: string, silent: boolean, open: boolean, link: boolean, port: number, voice?: string, voiceId?: string }} */
+  const opts = { silent: false, open: true, link: true, port: 0 };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help' || arg === 'help') opts.command = 'help';
     else if (arg === '-v' || arg === '--version') opts.command = 'version';
     else if (arg === '--silent') opts.silent = true;
     else if (arg === '--no-open') opts.open = false;
+    else if (arg === '--no-link') opts.link = false;
+    else if (arg === '--voice') {
+      const name = argv[++i];
+      if (!name || !PROVIDERS[name]) fail(`--voice needs one of: ${Object.keys(PROVIDERS).join(', ')}`);
+      opts.voice = name;
+    } else if (arg === '--voice-id') {
+      const id = argv[++i];
+      if (!id || id.startsWith('-')) fail('--voice-id needs a voice name');
+      opts.voiceId = id;
+    }
     else if (arg === '--port') {
       const n = Number(argv[++i]);
       if (!Number.isInteger(n) || n < 0 || n > 65535) fail('--port needs a number from 0 to 65535');
@@ -262,27 +290,40 @@ function check(opts) {
 }
 
 /**
- * Copies the agent skill and both guides into the project's
- * .claude/skills/. The guides go beside the skill because the skill reads
- * them, and a project run through npx has no node_modules copy to point at.
- * The folder is ours, so a second run overwrites it. That is how a project
- * picks up the guides from a newer version.
+ * Copies the two agent skills into the project's .claude/skills/.
+ *
+ * `lenzon-explainer` is the writing judgment. Both guides go beside it,
+ * because it reads them, and a project run through npx has no
+ * node_modules copy to point at.
+ *
+ * `explain` turns one markdown doc into an explainer and plays it. Its
+ * commands pin this package's version, filled in here as it is copied,
+ * so the player it runs matches the guides installed beside it.
+ *
+ * The folders are ours, so a second run overwrites them. That is how a
+ * project picks up the guides and the pin from a newer version.
  */
 function installSkill() {
-  const dir = path.resolve('.claude', 'skills', 'lenzon-explainer');
-  const existed = existsSync(path.join(dir, 'SKILL.md'));
-  mkdirSync(dir, { recursive: true });
-  for (const [from, to] of [
-    ['skill/SKILL.md', 'SKILL.md'],
-    ['WRITING-SCRIPTS.md', 'WRITING-SCRIPTS.md'],
-    ['TEMPLATES.md', 'TEMPLATES.md'],
-  ]) {
-    copyFileSync(path.join(PKG_DIR, from), path.join(dir, to));
+  const root = path.resolve('.claude', 'skills');
+  const existed = existsSync(path.join(root, 'lenzon-explainer', 'SKILL.md'));
+  /** @type {Array<[string, string, string]>} skill folder, file in the package, name in the folder */
+  const files = [
+    ['lenzon-explainer', 'skill/lenzon-explainer/SKILL.md', 'SKILL.md'],
+    ['lenzon-explainer', 'WRITING-SCRIPTS.md', 'WRITING-SCRIPTS.md'],
+    ['lenzon-explainer', 'TEMPLATES.md', 'TEMPLATES.md'],
+    ['explain', 'skill/explain/SKILL.md', 'SKILL.md'],
+  ];
+  for (const [skill, from, to] of files) {
+    const dir = path.join(root, skill);
+    mkdirSync(dir, { recursive: true });
+    const text = readFileSync(path.join(PKG_DIR, from), 'utf8').replaceAll('{{version}}', PKG.version);
+    writeFileSync(path.join(dir, to), text);
   }
-  const rel = path.relative(process.cwd(), dir) || dir;
+  const rel = path.relative(process.cwd(), root) || root;
   process.stdout.write(
-    `${existed ? 'Updated' : 'Installed'} the lenzon-explainer skill, from @lenzon/player ${PKG.version}, in ${rel}/\n` +
-      `Ask your agent for an explainer, and it will use it.\n`,
+    `${existed ? 'Updated' : 'Installed'} two skills from @lenzon/player ${PKG.version}, in ${rel}/\n` +
+      `  lenzon-explainer  ask your agent for an explainer of any idea\n` +
+      `  explain           say "explain <file>.md" to turn a doc into an explainer and play it\n`,
   );
 }
 
@@ -443,6 +484,31 @@ function create(opts) {
   process.stdout.write(`Wrote ${file}. Play it with:\n\n  npx @lenzon/player play ${file}\n`);
 }
 
+/**
+ * Sets up the voice for `play --voice`, or returns null without one.
+ * Stops the command when the key is missing, rather than playing in the
+ * browser voice the person asked not to hear.
+ *
+ * @param {ReturnType<typeof parseArgs>} opts
+ * @param {string} scriptDir
+ */
+function startNarrator(opts, scriptDir) {
+  if (opts.voiceId && !opts.voice) fail('--voice-id needs --voice too');
+  if (!opts.voice) return null;
+  if (opts.silent) fail('--voice and --silent cannot be used together');
+  const provider = PROVIDERS[opts.voice];
+  const found = findKey(provider, scriptDir);
+  if (!found) {
+    fail(
+      `--voice ${provider.name} needs a key. Set ${provider.envNames.join(' or ')} in the environment, ` +
+        `or in a .env file beside the script.`,
+    );
+  }
+  const { key, from } = /** @type {NonNullable<typeof found>} */ (found);
+  process.stdout.write(`Using the ${provider.name} key from ${from}.\n`);
+  return new Narrator({ provider, key, voiceFlag: opts.voiceId, scriptDir });
+}
+
 /** @param {ReturnType<typeof parseArgs>} opts */
 function play(opts) {
   if (!opts.file) fail(`play needs a script file\n\n${HELP}`);
@@ -454,6 +520,7 @@ function play(opts) {
   const result = checkScript(scriptFile, /** @type {string} */ (opts.file));
   if (!report(/** @type {string} */ (opts.file), result)) process.exit(1);
   const { title } = result;
+  const narrator = startNarrator(opts, scriptDir);
 
   // The script is read again on every request, so a reload shows the
   // latest edit. Other paths are the page's own files first, then files
@@ -466,8 +533,22 @@ function play(opts) {
         return;
       }
       if (urlPath === '/script.json') {
+        const text = await readFile(scriptFile, 'utf8');
+        // With a voice, the page gets a copy with the audio filled in.
+        // A script that does not parse goes as it is, so the page can
+        // say what is wrong with it.
+        let body = text;
+        if (narrator) {
+          let script;
+          try {
+            script = JSON.parse(text);
+          } catch {
+            script = null;
+          }
+          if (script) body = JSON.stringify(await narrator.narrate(script, (line) => process.stdout.write(`${line}\n`)));
+        }
         res.writeHead(200, { 'Content-Type': TYPES['.json'], 'Cache-Control': 'no-store' });
-        res.end(await readFile(scriptFile));
+        res.end(body);
         return;
       }
       for (const root of [PLAY_DIR.replace(/[\\/]$/, ''), scriptDir]) {
@@ -484,15 +565,26 @@ function play(opts) {
   });
 
   server.on('error', (err) => fail(err.message));
+  // Render before the page opens, so the first play has the voice. A key
+  // that renders nothing at all is a bad key, and playing on in the
+  // browser voice would hide that.
+  const ready = narrator
+    ? narrator.narrate(JSON.parse(readFileSync(scriptFile, 'utf8')), (line) => process.stdout.write(`${line}\n`)).then(() => {
+        if (narrator.lastRun.failed && narrator.lastRun.failed === narrator.lastRun.tried) {
+          fail('no scene could be rendered. The service said why, above.');
+        }
+      })
+    : Promise.resolve();
   // Loopback only. The server hands out files from the script's folder,
   // which nobody else on the network should be able to read.
-  server.listen(opts.port, '127.0.0.1', () => {
+  ready.then(() => server.listen(opts.port, '127.0.0.1', () => {
     const address = server.address();
     const port = typeof address === 'object' && address ? address.port : opts.port;
-    const url = `http://127.0.0.1:${port}/${opts.silent ? '?silent' : ''}`;
+    const flags = [opts.silent && 'silent', !opts.link && 'no-link'].filter(Boolean).join('&');
+    const url = `http://127.0.0.1:${port}/${flags && `?${flags}`}`;
     process.stdout.write(`Playing "${title}" at ${url}\nEdit the file and reload the page to see changes. Press Ctrl-C to stop.\n`);
     if (opts.open) openBrowser(url);
-  });
+  }));
 }
 
 const opts = parseArgs(process.argv.slice(2));

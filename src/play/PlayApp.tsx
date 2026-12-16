@@ -12,6 +12,20 @@ type Load =
   | { kind: 'invalid'; problems: string[] }
   | { kind: 'ready'; script: PresentationScript };
 
+/** Filled in by vite.play.config.ts, from this package's package.json. */
+declare const __PLAYER_VERSION__: string;
+
+/**
+ * The one mention of Lenzon's pipeline on this page.
+ *
+ * It is a plain link, so the page asks Lenzon for nothing unless someone
+ * clicks. The marker says which release the click came from, and nothing
+ * about the script or the person. It uses the names Google Analytics
+ * already reads. It lives here and not in `Presentation`, because someone
+ * who puts the player in their own app did not ask for our link in it.
+ */
+const PIPELINE_URL = `https://lenzon.ai/automate?utm_source=player&utm_medium=play-page&utm_content=${__PLAYER_VERSION__}`;
+
 /**
  * Plays the one script the command serves at `script.json`.
  *
@@ -72,15 +86,34 @@ export function PlayApp() {
     else player.play();
   }, []);
 
+  // Back and Next only work once playback has started. Before the first
+  // Play there is no voice to speak the scene. After the end, Play again
+  // starts over from the first scene, which would undo any step taken.
+  // Stepping from a paused scene plays the new one: the viewer asked to go
+  // there, and a scene with its narration cut off says nothing.
+  const step = useCallback((dir: 'back' | 'next') => {
+    const player = playerRef.current;
+    if (!player || player.state === 'idle' || player.state === 'ended') return;
+    if (dir === 'back') player.prev();
+    else player.next();
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.code !== 'Space') return;
-      e.preventDefault();
-      toggle();
+      if (e.code === 'Space') {
+        e.preventDefault();
+        toggle();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        step('back');
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        step('next');
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [toggle]);
+  }, [toggle, step]);
 
   if (load.kind === 'loading') return <div className="lp-page" />;
 
@@ -101,19 +134,45 @@ export function PlayApp() {
   }
 
   const total = load.script.scenes.length;
+  const started = state === 'playing' || state === 'paused';
+  // `play --no-link` puts this on the address, the way `--silent` does.
+  const showLink = !new URLSearchParams(window.location.search).has('no-link');
   return (
     <div className="lp-page">
       <div className="lp-stage">
         <Presentation onReady={handleReady} />
       </div>
       <div className="lp-controls">
-        <button type="button" onClick={toggle}>
+        <button
+          type="button"
+          className="lp-step"
+          onClick={() => step('back')}
+          disabled={!started || scene === 0}
+          title="Previous scene (Left arrow)"
+        >
+          Back
+        </button>
+        <button type="button" onClick={toggle} title="Play or pause (Space)">
           {state === 'playing' ? 'Pause' : state === 'paused' ? 'Resume' : state === 'ended' ? 'Play again' : 'Play'}
+        </button>
+        <button
+          type="button"
+          className="lp-step"
+          onClick={() => step('next')}
+          disabled={!started}
+          title="Next scene (Right arrow)"
+        >
+          Next
         </button>
         <span className="lp-count">
           {state === 'idle' ? `${total} scenes` : `Scene ${scene + 1} of ${total}`}
         </span>
         <span className="lp-title">{load.script.meta?.title}</span>
+        {showLink && (
+          <a className="lp-link" href={PIPELINE_URL} target="_blank" rel="noopener noreferrer">
+            Make one for every PR
+          </a>
+        )}
       </div>
     </div>
   );

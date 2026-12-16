@@ -234,7 +234,12 @@ and `fadeOut`, each with a `duration` in milliseconds:
 `narrationAudioUrl` plays that file instead, so a script can mix the two.
 `--silent` plays with no voice, on a timer.
 
-To use a voice service, record each scene's narration to an MP3 ahead of
+`--voice google` or `--voice elevenlabs` narrates with that service
+instead, using a key from the environment or a `.env` file. Each scene is
+rendered to an MP3 before the page opens, and only edited scenes render
+again. The README says more.
+
+To use any other voice, record each scene's narration to an MP3 ahead of
 time. Put the files beside the script, and set each scene's
 `narrationAudioUrl` to its file's name.
 

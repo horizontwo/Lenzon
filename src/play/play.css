@@ -38,7 +38,8 @@ body {
 .lp-controls {
   display: flex;
   align-items: center;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 12px;
   width: min(100%, calc((100vh - 96px) * 16 / 9));
   font-size: 14px;
 }
@@ -54,8 +55,19 @@ body {
   cursor: pointer;
 }
 
-.lp-controls button:hover {
+.lp-controls button:hover:not(:disabled) {
   background: #1d2430;
+}
+
+/* Back and Next are narrower than the play button, which is the one that
+ * matters first. */
+.lp-controls button.lp-step {
+  min-width: 72px;
+}
+
+.lp-controls button:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .lp-count {
@@ -63,12 +75,35 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Takes the space that is left, and shortens to fit. */
 .lp-title {
-  margin-left: auto;
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: right;
   color: #9aa3b2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A narrow window keeps room for the title, and the link wraps below. Not
+ * for every size: in a wide, short window a second line would not fit. */
+@media (max-width: 640px) {
+  .lp-title {
+    flex-basis: 160px;
+  }
+}
+
+/* As quiet as the scene count, so it does not compete with Play. */
+.lp-link {
+  margin-left: auto;
+  color: #9aa3b2;
+  white-space: nowrap;
+}
+
+.lp-link:hover,
+.lp-link:focus-visible {
+  color: inherit;
 }
 
 .lp-problems {
